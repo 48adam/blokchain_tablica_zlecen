@@ -33,16 +33,19 @@
       <div class="section-title"><h2>Nowe zadanie</h2><button type="button" class="secondary" id="close">Zamknij</button></div>
       <label>Tytuł<input name="title" required maxlength="120"></label>
       <label>Zleceniobiorca<select name="contractor" required></select></label>
-      <fieldset><legend>Podpunkty</legend><div id="items"></div><button id="add-item" type="button" class="secondary">+ Dodaj podpunkt</button></fieldset>
       <p id="create-error" role="alert"></p>
-      <button id="submit-task">Utwórz i wpłać <span id="deposit">0 ETH</span></button>
+      <button id="submit-task">Utwórz szkic</button>
     </form>
   </dialog>
-  <template id="item-template"><div class="item-fields">
-    <label>Opis<input name="description" required maxlength="200"></label>
-    <label>ETH<input name="reward" required inputmode="decimal" placeholder="0,01"></label>
-    <button class="secondary" type="button" aria-label="Usuń podpunkt">Usuń</button>
-  </div></template>
+  <dialog id="item-dialog">
+    <form id="add-item-form">
+      <div class="section-title"><h2>Dodaj podpunkt</h2><button type="button" class="secondary" id="close-item">Zamknij</button></div>
+      <label>Opis<input name="description" required maxlength="200"></label>
+      <label>Wynagrodzenie w ETH<input name="reward" required inputmode="decimal" placeholder="0,01"></label>
+      <p class="error" id="item-error" role="alert"></p>
+      <button id="save-item">Zapisz podpunkt</button>
+    </form>
+  </dialog>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

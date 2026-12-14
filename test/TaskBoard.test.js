@@ -36,11 +36,23 @@ afterEach(async () => {
   await chain.disconnect();
 });
 
-const create = (rewards = [1n, 2n], recipient = contractor.address) =>
-  board.createTask(recipient, 'Zadanie', rewards.map((_, index) => 'Podpunkt ' + index), rewards,
-    {value: rewards.reduce((sum, reward) => sum + reward, 0n)});
-
 const confirm = async pending => (await pending).wait();
+async function draft(rewards = [1n, 2n], recipient = contractor.address) {
+  const receipt = await confirm(board.createTask(recipient, 'Zadanie'));
+  const id = board.interface.parseLog(receipt.logs[0]).args.taskId;
+  await rewards.reduce(async (previous, reward, index) => {
+    await previous;
+    await confirm(board.addItem(id, 'Podpunkt ' + index, reward));
+  }, Promise.resolve());
+  return id;
+}
+
+async function create(rewards = [1n, 2n], recipient = contractor.address) {
+  const id = await draft(rewards, recipient);
+  const value = rewards.reduce((sum, reward) => sum + reward, 0n);
+  await confirm(board.activateTask(id, {value}));
+}
+
 const submit = (id = 1, index = 0) => confirm(board.connect(contractor).submitItem(id, index));
 const approve = (id = 1, index = 0) => confirm(board.approveItem(id, index));
 const status = async (id = 1, index = 0) => (await board.getItem(id, index)).status;
@@ -48,60 +60,82 @@ const credit = () => board.withdrawable(contractor.address);
 const held = async () => BigInt(await provider.send('eth_getBalance', [await board.getAddress(), 'latest']));
 const reverts = (promise, name) => assert.rejects(promise, error => error.revert?.name === name);
 
-for (const count of [1, 20]) {
+[1, 20].forEach(count => {
   test('Tworzenie i odczyt zadania z ' + count + ' podpunktami', async () => {
-    await confirm(create(Array(count).fill(1n)));
+    await create(Array(count).fill(1n));
     const task = await board.getTask(1);
-    assert.deepEqual([...task], [client.address, contractor.address, 'Zadanie', BigInt(count), 0n]);
+    assert.deepEqual([...task], [client.address, contractor.address, 'Zadanie', BigInt(count), 0n, BigInt(count), true]);
     assert.deepEqual([...(await board.getItem(1, count - 1))], ['Podpunkt ' + (count - 1), 1n, 0n]);
     assert.equal(await board.taskCount(), 1n);
     assert.equal(await held(), BigInt(count));
   });
-}
+});
 
 const invalidInputs = [
-  ['adres zerowy', ZeroAddress, 'T', ['A'], [1n]],
-  ['pusty tytuł', null, '', ['A'], [1n]],
-  ['brak podpunktów', null, 'T', [], []],
-  ['21 podpunktów', null, 'T', Array(21).fill('A'), Array(21).fill(1n)],
-  ['różne długości tablic', null, 'T', ['A'], [1n, 2n]],
-  ['pusty opis', null, 'T', [''], [1n]],
-  ['zerowa kwota', null, 'T', ['A'], [0n]]
+  ['adres zerowy', ZeroAddress, 'T'],
+  ['pusty tytuł', null, '']
 ];
-for (const [label, address, title, descriptions, rewards] of invalidInputs) {
+invalidInputs.forEach(([label, address, title]) => {
   test('Odrzucone tworzenie: ' + label, async () => {
-    await reverts(board.createTask.staticCall(address ?? contractor.address, title, descriptions, rewards), 'InvalidInput');
+    await reverts(board.createTask.staticCall(address ?? contractor.address, title), 'InvalidInput');
   });
-}
+});
 
-for (const value of [2n, 4n]) {
+test('Pustego szkicu nie można aktywować', async () => {
+  await draft([]);
+  await reverts(board.activateTask.staticCall(1), 'InvalidInput');
+});
+
+test('Podpunkt wymaga opisu, dodatniej kwoty i miejsca w limicie', async () => {
+  await draft(Array(19).fill(1n));
+  await reverts(board.addItem.staticCall(1, '', 1n), 'InvalidInput');
+  await reverts(board.addItem.staticCall(1, 'A', 0n), 'InvalidInput');
+  await confirm(board.addItem(1, 'Ostatni podpunkt', 2n));
+  await reverts(board.addItem.staticCall(1, 'Poza limitem', 1n), 'InvalidInput');
+  assert.equal((await board.getTask(1)).totalReward, 21n);
+});
+
+test('Szkic może uzupełnić i aktywować tylko zleceniodawca', async () => {
+  await draft([1n]);
+  await reverts(board.connect(outsider).addItem.staticCall(1, 'A', 1n), 'Unauthorized');
+  await reverts(board.connect(contractor).activateTask.staticCall(1, {value: 1n}), 'Unauthorized');
+  await reverts(board.connect(contractor).submitItem.staticCall(1, 0), 'TaskInactive');
+  await reverts(board.requestRevision.staticCall(1, 0), 'TaskInactive');
+  await reverts(board.approveItem.staticCall(1, 0), 'TaskInactive');
+  await confirm(board.activateTask(1, {value: 1n}));
+  await reverts(board.addItem.staticCall(1, 'A', 1n), 'TaskAlreadyActive');
+  await reverts(board.activateTask.staticCall(1, {value: 1n}), 'TaskAlreadyActive');
+});
+
+[2n, 4n].forEach(value => {
   test('Odrzucona wpłata ' + value + ' wei dla wynagrodzenia 3 wei', async () => {
-    await reverts(board.createTask.staticCall(contractor.address, 'T', ['A', 'B'], [1n, 2n], {value}), 'IncorrectDeposit');
-    await assert.rejects(confirm(board.createTask(contractor.address, 'T', ['A', 'B'], [1n, 2n], {value, gasLimit: 700000})));
-    assert.equal(await board.taskCount(), 0n);
+    await draft();
+    await reverts(board.activateTask.staticCall(1, {value}), 'IncorrectDeposit');
+    await assert.rejects(confirm(board.activateTask(1, {value, gasLimit: 150000})));
+    assert.equal((await board.getTask(1)).active, false);
     assert.equal(await held(), 0n);
   });
-}
+});
 
 test('Nieistniejące ID i indeks równy liczbie podpunktów', async () => {
-  await confirm(create());
+  await create();
   await reverts(board.getTask(0), 'UnknownTask');
   await reverts(board.getTask(2), 'UnknownTask');
   await reverts(board.getItem(2, 0), 'UnknownTask');
   await reverts(board.getItem(1, 2), 'UnknownItem');
   await reverts(board.connect(contractor).submitItem.staticCall(2, 0), 'UnknownTask');
   await reverts(board.connect(contractor).submitItem.staticCall(1, 2), 'UnknownItem');
-  for (const method of ['approveItem', 'requestRevision']) {
+  await Promise.all(['approveItem', 'requestRevision'].map(async method => {
     await reverts(board[method].staticCall(2, 0), 'UnknownTask');
     await reverts(board[method].staticCall(1, 2), 'UnknownItem');
-  }
+  }));
 });
 
 test('Zgłoszenie: uprawnienia i blokada ponownego zgłoszenia', async () => {
-  await confirm(create());
-  for (const signer of [client, outsider]) {
+  await create();
+  await Promise.all([client, outsider].map(async signer => {
     await reverts(board.connect(signer).submitItem.staticCall(1, 0), 'Unauthorized');
-  }
+  }));
   await submit();
   assert.equal(await status(), 1n);
   await reverts(board.connect(contractor).submitItem.staticCall(1, 0), 'InvalidStatus');
@@ -110,12 +144,12 @@ test('Zgłoszenie: uprawnienia i blokada ponownego zgłoszenia', async () => {
 });
 
 test('Zwrot do poprawy i ponowne zgłoszenie', async () => {
-  await confirm(create());
+  await create();
   await reverts(board.requestRevision.staticCall(1, 0), 'InvalidStatus');
   await submit();
-  for (const signer of [contractor, outsider]) {
+  await Promise.all([contractor, outsider].map(async signer => {
     await reverts(board.connect(signer).requestRevision.staticCall(1, 0), 'Unauthorized');
-  }
+  }));
   await confirm(board.requestRevision(1, 0));
   assert.equal(await status(), 0n);
   assert.equal(await credit(), 0n);
@@ -126,12 +160,12 @@ test('Zwrot do poprawy i ponowne zgłoszenie', async () => {
 });
 
 test('Akceptacja nalicza każdą kwotę raz i aktualizuje postęp', async () => {
-  await confirm(create());
+  await create();
   await reverts(board.approveItem.staticCall(1, 0), 'InvalidStatus');
   await submit();
-  for (const signer of [contractor, outsider]) {
+  await Promise.all([contractor, outsider].map(async signer => {
     await reverts(board.connect(signer).approveItem.staticCall(1, 0), 'Unauthorized');
-  }
+  }));
   await approve();
   assert.equal(await status(), 2n);
   assert.equal(await credit(), 1n);
@@ -144,7 +178,7 @@ test('Akceptacja nalicza każdą kwotę raz i aktualizuje postęp', async () => 
 });
 
 test('Częściowa wypłata pozostawia depozyt drugiego podpunktu', async () => {
-  await confirm(create());
+  await create();
   await submit();
   await approve();
   const before = await provider.getBalance(contractor.address);
@@ -156,17 +190,17 @@ test('Częściowa wypłata pozostawia depozyt drugiego podpunktu', async () => {
 });
 
 test('Sumowanie środków z kilku zadań i izolacja sald', async () => {
-  await confirm(create());
-  await confirm(create([7n]));
+  await create();
+  await create([7n]);
   await submit();
   await approve();
   assert.equal(await status(2), 0n);
   await submit(2);
   await approve(2);
   assert.equal(await credit(), 8n);
-  for (const signer of [client, outsider]) {
+  await Promise.all([client, outsider].map(async signer => {
     await reverts(board.connect(signer).withdraw.staticCall(), 'EmptyBalance');
-  }
+  }));
   await confirm(board.connect(contractor).withdraw());
   assert.equal(await held(), 2n);
   await reverts(board.connect(contractor).withdraw.staticCall(), 'EmptyBalance');
@@ -176,7 +210,7 @@ test('Odrzucony przelew zachowuje saldo i depozyt', async () => {
   const receiver = await deploy('RejectingContractor.sol', 'RejectingContractor');
   const recipient = await receiver.getAddress();
   const boardAddress = await board.getAddress();
-  await confirm(create([3n], recipient));
+  await create([3n], recipient);
   await confirm(receiver.submit(boardAddress));
   await approve();
   await assert.rejects(confirm(receiver.withdraw(boardAddress, {gasLimit: 150000})));

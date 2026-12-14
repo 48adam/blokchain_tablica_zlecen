@@ -2,26 +2,31 @@ import {Contract, JsonRpcProvider, formatEther, isAddress, parseEther} from 'eth
 
 const abi = [
   'function taskCount() view returns (uint256)',
-  'function getTask(uint256) view returns (tuple(address client,address contractor,string title,uint256 itemCount,uint256 approvedCount))',
+  'function getTask(uint256) view returns (tuple(address client,address contractor,string title,uint256 itemCount,uint256 approvedCount,uint256 totalReward,bool active))',
   'function getItem(uint256,uint256) view returns (tuple(string description,uint256 reward,uint8 status))',
   'function withdrawable(address) view returns (uint256)',
-  'function createTask(address,string,string[],uint256[]) payable',
+  'function createTask(address,string)',
+  'function addItem(uint256,string,uint256)',
+  'function activateTask(uint256) payable',
   'function submitItem(uint256,uint256)',
   'function requestRevision(uint256,uint256)',
   'function approveItem(uint256,uint256)',
   'function withdraw()',
-  ...['InvalidInput','IncorrectDeposit','UnknownTask','UnknownItem','Unauthorized','InvalidStatus','EmptyBalance','TransferFailed'].map(name => 'error ' + name + '()')
+  ...['InvalidInput','IncorrectDeposit','UnknownTask','UnknownItem','Unauthorized','InvalidStatus','EmptyBalance','TransferFailed','TaskAlreadyActive','TaskInactive'].map(name => 'error ' + name + '()')
 ];
 
 const $ = id => document.getElementById(id);
 const provider = new JsonRpcProvider('http://127.0.0.1:8545');
 const dialog = $('dialog');
+const itemDialog = $('item-dialog');
 const createForm = $('create');
+const itemForm = $('add-item-form');
 const account = $('account');
 const addressInput = $('connect').elements.address;
 const statusNames = ['Otwarty', 'Do akceptacji', 'Zaakceptowany'];
 let contract;
 let busy = false;
+let draftId;
 
 function element(tag, value) {
   const node = document.createElement(tag);
@@ -40,28 +45,29 @@ function showError(error) {
 
 function setBusy(value) {
   busy = value;
-  for (const id of ['new-task', 'refresh', 'account', 'submit-task']) $(id).disabled = busy || !contract;
-  document.querySelectorAll('#tasks button').forEach(button => { button.disabled = busy; });
+  ['new-task', 'refresh', 'account', 'submit-task', 'save-item'].forEach(id => { $(id).disabled = busy || !contract; });
+  document.querySelectorAll('#tasks button').forEach(button => { button.disabled = busy || button.dataset.unavailable === 'yes'; });
   $('connect').querySelector('button').disabled = busy;
   $('withdraw').disabled = busy || !contract || $('withdraw').dataset.available !== 'yes';
 }
 
 async function refresh() {
   const [count, balance] = await Promise.all([contract.taskCount(), contract.withdrawable(account.value)]);
-  const cards = [];
-  for (let id = count; id > 0n; id--) {
+  const taskIds = Array.from({length: Number(count)}, (_, index) => count - BigInt(index));
+  const cards = await Promise.all(taskIds.map(async id => {
     const task = await contract.getTask(id);
     const card = element('article', '');
     card.className = 'task';
     card.append(element('h3', task.title));
-    card.append(element('small', 'Zadanie #' + id + ' · ' + task.approvedCount + '/' + task.itemCount + ' zaakceptowanych · Zleceniobiorca ' + task.contractor));
+    const progress = task.active ? task.approvedCount + '/' + task.itemCount + ' zaakceptowanych' : 'Szkic';
+    card.append(element('small', 'Zadanie #' + id + ' · ' + progress + ' · Zleceniobiorca ' + task.contractor));
     const list = element('ul', '');
     const items = await Promise.all(Array.from({length: Number(task.itemCount)}, (_, index) => contract.getItem(id, index)));
     items.forEach((item, index) => {
       const row = element('li', '');
       const details = element('div', '');
       details.append(element('strong', item.description), document.createElement('br'),
-        element('small', formatEther(item.reward) + ' ETH · ' + statusNames[Number(item.status)]));
+        element('small', formatEther(item.reward) + ' ETH' + (task.active ? ' · ' + statusNames[Number(item.status)] : '')));
       const actions = element('div', '');
       actions.className = 'actions';
       const action = (label, method, secondary = false) => {
@@ -70,8 +76,8 @@ async function refresh() {
         button.onclick = () => transaction(signed => signed[method](id, index));
         actions.append(button);
       };
-      if (account.value === task.contractor && item.status === 0n) action('Zgłoś wykonanie', 'submitItem');
-      if (account.value === task.client && item.status === 1n) {
+      if (task.active && account.value === task.contractor && item.status === 0n) action('Zgłoś wykonanie', 'submitItem');
+      if (task.active && account.value === task.client && item.status === 1n) {
         action('Do poprawy', 'requestRevision', true);
         action('Zaakceptuj', 'approveItem');
       }
@@ -79,8 +85,26 @@ async function refresh() {
       list.append(row);
     });
     card.append(list);
-    cards.push(card);
-  }
+    if (!task.active && account.value === task.client) {
+      const actions = element('div', '');
+      actions.className = 'actions';
+      const add = element('button', '+ Dodaj podpunkt');
+      add.className = 'secondary';
+      if (task.itemCount >= 20n) add.dataset.unavailable = 'yes';
+      add.onclick = () => {
+        draftId = id;
+        itemForm.reset();
+        $('item-error').textContent = '';
+        itemDialog.showModal();
+      };
+      const activate = element('button', 'Aktywuj i wpłać ' + formatEther(task.totalReward) + ' ETH');
+      if (task.itemCount === 0n) activate.dataset.unavailable = 'yes';
+      activate.onclick = () => transaction(signed => signed.activateTask(id, {value: task.totalReward}));
+      actions.append(add, activate);
+      card.append(actions);
+    }
+    return card;
+  }));
   $('count').textContent = count.toString();
   $('balance').textContent = formatEther(balance) + ' ETH';
   $('withdraw').dataset.available = balance > 0n ? 'yes' : 'no';
@@ -143,39 +167,18 @@ account.onchange = reload;
 $('refresh').onclick = reload;
 $('withdraw').onclick = () => transaction(signed => signed.withdraw());
 
-function rewardAmount(input) {
-  return parseEther(input.value.trim().replace(',', '.'));
-}
-function updateItems() {
-  const rows = [...$('items').children];
-  $('add-item').disabled = rows.length >= 20;
-  rows.forEach(row => { row.querySelector('button').disabled = rows.length <= 1; });
-  try {
-    const sum = rows.reduce((total, row) => total + rewardAmount(row.querySelector('[name=reward]')), 0n);
-    $('deposit').textContent = formatEther(sum) + ' ETH';
-  } catch { $('deposit').textContent = '— ETH'; }
-}
-function addItem() {
-  if ($('items').children.length >= 20) return;
-  const row = $('item-template').content.firstElementChild.cloneNode(true);
-  row.querySelector('button').onclick = () => { row.remove(); updateItems(); };
-  $('items').append(row);
-  updateItems();
-}
-
 $('new-task').onclick = () => {
   createForm.reset();
   createForm.elements.contractor.replaceChildren(...[...account.options].map(option => new Option(option.text, option.value)));
   createForm.elements.contractor.value = [...account.options].find(option => option.value !== account.value)?.value ?? account.value;
   $('create-error').textContent = '';
-  $('items').replaceChildren();
-  addItem();
   dialog.showModal();
 };
 $('close').onclick = () => { if (!busy) dialog.close(); };
-dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-$('add-item').onclick = addItem;
-$('items').addEventListener('input', updateItems);
+$('close-item').onclick = () => { if (!busy) itemDialog.close(); };
+[dialog, itemDialog].forEach(modal => {
+  modal.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+});
 createForm.onsubmit = event => {
   event.preventDefault();
   if (busy) return;
@@ -183,23 +186,39 @@ createForm.onsubmit = event => {
   errorOutput.textContent = '';
   const data = new FormData(createForm);
   const title = data.get('title').trim();
-  const descriptions = data.getAll('description').map(description => description.trim());
-  let rewards;
-  try {
-    rewards = [...$('items').querySelectorAll('[name=reward]')].map(rewardAmount);
-    if (rewards.some(value => value <= 0n)) throw new Error();
-  } catch {
-    errorOutput.textContent = 'Wpisz dodatnie kwoty z maksymalnie 18 miejscami po przecinku.';
+  if (!title) {
+    errorOutput.textContent = 'Uzupełnij tytuł.';
     return;
   }
-  if (!title || descriptions.some(description => !description)) {
-    errorOutput.textContent = 'Uzupełnij tytuł i wszystkie opisy.';
-    return;
-  }
-  const value = rewards.reduce((sum, reward) => sum + reward, 0n);
   transaction(
-    signed => signed.createTask(data.get('contractor'), title, descriptions, rewards, {value}),
+    signed => signed.createTask(data.get('contractor'), title),
     () => dialog.close(),
+    error => { errorOutput.textContent = error; }
+  );
+};
+
+itemForm.onsubmit = event => {
+  event.preventDefault();
+  if (busy) return;
+  const data = new FormData(itemForm);
+  const description = data.get('description').trim();
+  const errorOutput = $('item-error');
+  errorOutput.textContent = '';
+  if (!description) {
+    errorOutput.textContent = 'Uzupełnij opis.';
+    return;
+  }
+  let reward;
+  try {
+    reward = parseEther(data.get('reward').trim().replace(',', '.'));
+    if (reward <= 0n) throw new Error();
+  } catch {
+    errorOutput.textContent = 'Wpisz dodatnią kwotę z maksymalnie 18 miejscami po przecinku.';
+    return;
+  }
+  transaction(
+    signed => signed.addItem(draftId, description, reward),
+    () => itemDialog.close(),
     error => { errorOutput.textContent = error; }
   );
 };

@@ -10,6 +10,8 @@ contract TaskBoard {
         string title;
         uint256 itemCount;
         uint256 approvedCount;
+        uint256 totalReward;
+        bool active;
     }
 
     struct Item {
@@ -26,6 +28,8 @@ contract TaskBoard {
     error InvalidStatus();
     error EmptyBalance();
     error TransferFailed();
+    error TaskAlreadyActive();
+    error TaskInactive();
 
     uint256 public constant MAX_ITEMS = 20;
     uint256 public taskCount;
@@ -34,6 +38,8 @@ contract TaskBoard {
     mapping(address => uint256) public withdrawable;
 
     event TaskCreated(uint256 indexed taskId, address indexed client, address indexed contractor);
+    event ItemAdded(uint256 indexed taskId, uint256 indexed itemIndex, uint256 reward);
+    event TaskActivated(uint256 indexed taskId, uint256 deposit);
     event ItemSubmitted(uint256 indexed taskId, uint256 indexed itemIndex);
     event RevisionRequested(uint256 indexed taskId, uint256 indexed itemIndex);
     event ItemApproved(uint256 indexed taskId, uint256 indexed itemIndex, uint256 reward);
@@ -41,27 +47,30 @@ contract TaskBoard {
 
     function createTask(
         address contractor,
-        string calldata title,
-        string[] calldata descriptions,
-        uint256[] calldata rewards
-    ) external payable returns (uint256 taskId) {
-        uint256 count = descriptions.length;
-        if (
-            contractor == address(0) || bytes(title).length == 0 ||
-            count == 0 || count > MAX_ITEMS || count != rewards.length
-        ) revert InvalidInput();
-
+        string calldata title
+    ) external returns (uint256 taskId) {
+        if (contractor == address(0) || bytes(title).length == 0) revert InvalidInput();
         taskId = ++taskCount;
-        tasks[taskId] = Task(msg.sender, contractor, title, count, 0);
-        uint256 total;
-        for (uint256 index; index < count; ++index) {
-            uint256 reward = rewards[index];
-            if (reward == 0 || bytes(descriptions[index]).length == 0) revert InvalidInput();
-            total += reward;
-            items[taskId][index] = Item(descriptions[index], reward, Status.Open);
-        }
-        if (msg.value != total) revert IncorrectDeposit();
+        tasks[taskId] = Task(msg.sender, contractor, title, 0, 0, 0, false);
         emit TaskCreated(taskId, msg.sender, contractor);
+    }
+
+    function addItem(uint256 taskId, string calldata description, uint256 reward) external {
+        Task storage task = _draft(taskId);
+        uint256 index = task.itemCount;
+        if (index >= MAX_ITEMS || reward == 0 || bytes(description).length == 0) revert InvalidInput();
+        items[taskId][index] = Item(description, reward, Status.Open);
+        task.itemCount = index + 1;
+        task.totalReward += reward;
+        emit ItemAdded(taskId, index, reward);
+    }
+
+    function activateTask(uint256 taskId) external payable {
+        Task storage task = _draft(taskId);
+        if (task.itemCount == 0) revert InvalidInput();
+        if (msg.value != task.totalReward) revert IncorrectDeposit();
+        task.active = true;
+        emit TaskActivated(taskId, msg.value);
     }
 
     function getTask(uint256 taskId) external view returns (Task memory) {
@@ -75,6 +84,7 @@ contract TaskBoard {
     function submitItem(uint256 taskId, uint256 index) external {
         Task storage task = _task(taskId);
         if (msg.sender != task.contractor) revert Unauthorized();
+        if (!task.active) revert TaskInactive();
         Item storage item = _item(taskId, index, task);
         if (item.status != Status.Open) revert InvalidStatus();
         item.status = Status.Submitted;
@@ -84,6 +94,7 @@ contract TaskBoard {
     function requestRevision(uint256 taskId, uint256 index) external {
         Task storage task = _task(taskId);
         if (msg.sender != task.client) revert Unauthorized();
+        if (!task.active) revert TaskInactive();
         Item storage item = _item(taskId, index, task);
         if (item.status != Status.Submitted) revert InvalidStatus();
         item.status = Status.Open;
@@ -93,6 +104,7 @@ contract TaskBoard {
     function approveItem(uint256 taskId, uint256 index) external {
         Task storage task = _task(taskId);
         if (msg.sender != task.client) revert Unauthorized();
+        if (!task.active) revert TaskInactive();
         Item storage item = _item(taskId, index, task);
         if (item.status != Status.Submitted) revert InvalidStatus();
         item.status = Status.Approved;
@@ -113,6 +125,12 @@ contract TaskBoard {
     function _task(uint256 taskId) private view returns (Task storage task) {
         task = tasks[taskId];
         if (task.client == address(0)) revert UnknownTask();
+    }
+
+    function _draft(uint256 taskId) private view returns (Task storage task) {
+        task = _task(taskId);
+        if (msg.sender != task.client) revert Unauthorized();
+        if (task.active) revert TaskAlreadyActive();
     }
 
     function _item(uint256 taskId, uint256 index, Task storage task) private view returns (Item storage) {
