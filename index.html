@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tablica zleceń</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <header><div class="brand">Tablica zleceń</div><span class="network">Sieć lokalna · Ganache</span></header>
+  <main>
+    <section class="intro">
+      <div><h1>Zlecenia i rozliczenia</h1><p>Twórz zadania, zatwierdzaj podpunkty i wypłacaj wynagrodzenie w ETH.</p></div>
+      <button id="new-task" disabled>+ Nowe zadanie</button>
+    </section>
+    <section class="settings" aria-label="Połączenie">
+      <form id="connect"><label>Adres kontraktu<input name="address" placeholder="0x…" required></label><button>Połącz</button></form>
+      <label>Konto testowe<select id="account" disabled></select></label>
+    </section>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section class="summary">
+      <div><span>Zadania na tablicy</span><strong id="count">—</strong></div>
+      <div><span>Moje saldo do wypłaty</span><strong id="balance">—</strong></div>
+      <button id="withdraw" disabled>Wypłać</button>
+    </section>
+    <section aria-labelledby="tasks-title">
+      <div class="section-title"><h2 id="tasks-title">Zadania</h2><button class="secondary" id="refresh" disabled>Odśwież</button></div>
+      <div id="tasks"><p class="empty">Połącz się z wdrożonym kontraktem, aby wyświetlić zadania.</p></div>
+    </section>
+  </main>
+  <dialog id="dialog">
+    <form id="create">
+      <div class="section-title"><h2>Nowe zadanie</h2><button type="button" class="secondary" id="close">Zamknij</button></div>
+      <label>Tytuł<input name="title" required maxlength="120"></label>
+      <label>Zleceniobiorca<select name="contractor" required></select></label>
+      <fieldset><legend>Podpunkty</legend><div id="items"></div><button id="add-item" type="button" class="secondary">+ Dodaj podpunkt</button></fieldset>
+      <p id="create-error" role="alert"></p>
+      <button id="submit-task">Utwórz i wpłać <span id="deposit">0 ETH</span></button>
+    </form>
+  </dialog>
+  <template id="item-template"><div class="item-fields">
+    <label>Opis<input name="description" required maxlength="200"></label>
+    <label>ETH<input name="reward" required inputmode="decimal" placeholder="0,01"></label>
+    <button class="secondary" type="button" aria-label="Usuń podpunkt">Usuń</button>
+  </div></template>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

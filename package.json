@@ -1,0 +1,14 @@
+{
+  "name": "tablica-zlecen",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "chain": "ganache --chain.chainId 1337 --wallet.deterministic",
+    "deploy": "node scripts/deploy.js"
+  },
+  "dependencies": {"ethers":"6.15.0"},
+  "devDependencies": {"ganache":"7.9.2","solc":"0.8.28","vite":"6.4.1"}
+}
