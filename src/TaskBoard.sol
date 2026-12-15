@@ -117,9 +117,9 @@ contract TaskBoard {
         uint256 amount = withdrawable[msg.sender];
         if (amount == 0) revert EmptyBalance();
         withdrawable[msg.sender] = 0;
+        emit PaymentWithdrawn(msg.sender, amount);
         (bool success, ) = payable(msg.sender).call{value: amount}("");
         if (!success) revert TransferFailed();
-        emit PaymentWithdrawn(msg.sender, amount);
     }
 
     function _task(uint256 taskId) private view returns (Task storage task) {
